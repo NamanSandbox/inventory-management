@@ -27,6 +27,46 @@
         </div>
       </div>
 
+      <!-- Restocking orders submitted from the Restocking page. Hidden entirely
+           when none exist so a fresh server renders the page unchanged. -->
+      <div v-if="submittedOrders.length > 0" class="card">
+        <div class="card-header">
+          <h3 class="card-title">{{ t('orders.submittedOrders') }} ({{ submittedOrders.length }})</h3>
+        </div>
+        <div class="table-container">
+          <table class="submitted-orders-table">
+            <thead>
+              <tr>
+                <th class="sub-col-number">{{ t('orders.table.orderNumber') }}</th>
+                <th class="sub-col-date">{{ t('orders.table.createdDate') }}</th>
+                <th class="sub-col-items">{{ t('orders.table.items') }}</th>
+                <th class="sub-col-money">{{ t('orders.table.budget') }}</th>
+                <th class="sub-col-money">{{ t('orders.table.totalValue') }}</th>
+                <th class="sub-col-lead">{{ t('orders.table.leadTime') }}</th>
+                <th class="sub-col-date">{{ t('orders.table.expectedDelivery') }}</th>
+                <th class="sub-col-status">{{ t('orders.table.status') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="order in submittedOrders" :key="order.id">
+                <td class="sub-col-number"><strong>{{ order.order_number }}</strong></td>
+                <td class="sub-col-date">{{ formatDate(order.created_date) }}</td>
+                <td class="sub-col-items">{{ t('orders.itemsCount', { count: order.items.length }) }}</td>
+                <td class="sub-col-money">{{ formatCurrency(order.budget) }}</td>
+                <td class="sub-col-money"><strong>{{ formatCurrency(order.total_value) }}</strong></td>
+                <td class="sub-col-lead">{{ t('restocking.days', { count: order.lead_time_days }) }}</td>
+                <td class="sub-col-date">{{ formatDate(order.expected_delivery_date) }}</td>
+                <td class="sub-col-status">
+                  <span :class="['badge', getRestockingStatusClass(order.status)]">
+                    {{ t(`status.${order.status.toLowerCase()}`) }}
+                  </span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
       <div class="card">
         <div class="card-header">
           <h3 class="card-title">{{ t('orders.allOrders') }} ({{ orders.length }})</h3>
@@ -83,6 +123,7 @@ import { ref, onMounted, watch, computed } from 'vue'
 import { api } from '../api'
 import { useFilters } from '../composables/useFilters'
 import { useI18n } from '../composables/useI18n'
+import { formatCurrency as formatCurrencyUtil } from '../utils/currency'
 
 export default {
   name: 'Orders',
@@ -95,6 +136,7 @@ export default {
     const loading = ref(true)
     const error = ref(null)
     const orders = ref([])
+    const submittedOrders = ref([])
 
     // Use shared filters
     const {
@@ -124,6 +166,18 @@ export default {
       }
     }
 
+    // Restocking orders are not affected by the global filters, so they load once
+    // on mount rather than on every filter change.
+    const loadSubmittedOrders = async () => {
+      try {
+        submittedOrders.value = await api.getRestockingOrders()
+      } catch (err) {
+        // A missing restocking history must not break the main orders page.
+        console.error('Failed to load submitted restocking orders:', err)
+        submittedOrders.value = []
+      }
+    }
+
     // Watch for filter changes and reload data
     watch([selectedPeriod, selectedLocation, selectedCategory, selectedStatus], () => {
       loadOrders()
@@ -143,6 +197,21 @@ export default {
       return statusMap[status] || 'info'
     }
 
+    // Restocking orders use a 'Submitted' status that has no dedicated badge style.
+    // Map it onto the existing global badge severities instead of inventing one.
+    const getRestockingStatusClass = (status) => {
+      const statusMap = {
+        'Submitted': 'info',
+        'Delivered': 'success',
+        'Cancelled': 'danger'
+      }
+      return statusMap[status] || 'info'
+    }
+
+    // Converts the amount for the active currency (unlike the glyph-only
+    // currencySymbol used by the legacy columns above).
+    const formatCurrency = (value) => formatCurrencyUtil(value, currentCurrency.value)
+
     const formatDate = (dateString) => {
       const { currentLocale } = useI18n()
       const locale = currentLocale.value === 'ja' ? 'ja-JP' : 'en-US'
@@ -153,14 +222,20 @@ export default {
       })
     }
 
-    onMounted(loadOrders)
+    onMounted(() => {
+      loadOrders()
+      loadSubmittedOrders()
+    })
 
     return {
       t,
       loading,
       error,
       orders,
+      submittedOrders,
       getOrdersByStatus,
+      getRestockingStatusClass,
+      formatCurrency,
       getOrderStatusClass,
       formatDate,
       currencySymbol,
@@ -201,6 +276,38 @@ export default {
 
 .col-value {
   width: 120px;
+}
+
+/* Submitted (restocking) orders table.
+   Deliberately NOT reusing the .col-* classes above: those size the fixed-layout
+   main orders table, and sharing them would shift its columns. */
+.submitted-orders-table {
+  table-layout: fixed;
+  width: 100%;
+}
+
+.sub-col-number {
+  width: 130px;
+}
+
+.sub-col-date {
+  width: 140px;
+}
+
+.sub-col-items {
+  width: 100px;
+}
+
+.sub-col-money {
+  width: 130px;
+}
+
+.sub-col-lead {
+  width: 110px;
+}
+
+.sub-col-status {
+  width: 130px;
 }
 
 /* Items details styling */

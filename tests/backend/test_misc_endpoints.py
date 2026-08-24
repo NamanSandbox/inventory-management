@@ -65,23 +65,32 @@ class TestDemandEndpoints:
                 assert percent_change < 2.0, \
                     f"Item {item['item_name']} has {percent_change:.2f}% change, expected < 2%"
 
-    def test_demand_forecast_has_new_items(self, client):
-        """Test that new demand forecast items exist."""
-        response = client.get("/api/demand")
-        data = response.json()
+    def test_demand_forecast_items_exist_in_inventory(self, client):
+        """Test that every forecast references a real inventory item.
 
-        # Check for the new items we added
-        skus = [item["item_sku"] for item in data]
+        This replaces an earlier check for two specific SKUs (SNR-420,
+        CTL-330). Those belonged to a separate product catalog that shared no
+        SKUs with inventory, which left forecasts unpriceable and silently
+        broke the warehouse/category filters on the Demand page. Asserting the
+        join holds for every record catches that class of drift, rather than
+        pinning two SKUs that happened to be present.
+        """
+        demand_response = client.get("/api/demand")
+        forecasts = demand_response.json()
+        assert len(forecasts) > 0
 
-        # Should have Temperature Sensor Module and Logic Controller Board
-        assert "SNR-420" in skus, "Missing Temperature Sensor Module"
-        assert "CTL-330" in skus, "Missing Logic Controller Board"
+        inventory_response = client.get("/api/inventory")
+        inventory_by_sku = {item["sku"]: item for item in inventory_response.json()}
 
-        # Verify they are marked as stable
-        for item in data:
-            if item["item_sku"] in ["SNR-420", "CTL-330"]:
-                assert item["trend"].lower() == "stable", \
-                    f"New item {item['item_name']} should have stable trend"
+        for forecast in forecasts:
+            assert forecast["item_sku"] in inventory_by_sku, \
+                f"Forecast SKU {forecast['item_sku']} is not in inventory"
+
+            # Names must agree too, so the two files can't drift apart while
+            # still technically joining.
+            item = inventory_by_sku[forecast["item_sku"]]
+            assert forecast["item_name"] == item["name"], \
+                f"Name mismatch for {forecast['item_sku']}"
 
 
 class TestBacklogEndpoints:

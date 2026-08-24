@@ -1,6 +1,7 @@
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from typing import List, Optional
+from datetime import datetime, timedelta
 from pydantic import BaseModel
 from mock_data import inventory_items, orders, demand_forecasts, backlog_items, spending_summary, monthly_spending, category_spending, recent_transactions, purchase_orders
 
@@ -13,6 +14,62 @@ QUARTER_MAP = {
     'Q3-2025': ['2025-07', '2025-08', '2025-09'],
     'Q4-2025': ['2025-10', '2025-11', '2025-12']
 }
+
+# Restocking orders submitted through the app. In-memory only, like every other
+# dataset here - restarting the server clears them.
+restocking_orders: List[dict] = []
+
+DATE_FORMATS = ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%d")
+
+
+def parse_date(value: Optional[str]) -> Optional[datetime]:
+    """Parse a date string in either of the formats used across the data files."""
+    if not value:
+        return None
+    for fmt in DATE_FORMATS:
+        try:
+            return datetime.strptime(value, fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def compute_lead_times(order_list: list) -> tuple:
+    """Average observed delivery lead time (in days) per category.
+
+    Only Delivered orders carry an actual_delivery date, so they are the sole
+    source of a *real* lead time - expected_delivery is a promise, not an
+    outcome. Returns (per-category map, overall fallback) so a category with no
+    delivery history still gets a sensible number instead of a KeyError.
+    """
+    observed = {}
+    for order in order_list:
+        if order.get('status') != 'Delivered':
+            continue
+        ordered_at = parse_date(order.get('order_date'))
+        delivered_at = parse_date(order.get('actual_delivery'))
+        if not ordered_at or not delivered_at:
+            continue
+        days = (delivered_at - ordered_at).days
+        if days < 0:
+            continue
+        observed.setdefault(order.get('category', ''), []).append(days)
+
+    per_category = {
+        category: round(sum(days) / len(days))
+        for category, days in observed.items() if days
+    }
+    all_days = [d for days in observed.values() for d in days]
+    overall = round(sum(all_days) / len(all_days)) if all_days else 14
+    return per_category, overall
+
+
+CATEGORY_LEAD_TIMES, DEFAULT_LEAD_TIME = compute_lead_times(orders)
+
+
+def lead_time_for(category: str) -> int:
+    """Lead time for a category, falling back to the all-category average."""
+    return CATEGORY_LEAD_TIMES.get(category, DEFAULT_LEAD_TIME)
 
 def filter_by_month(items: list, month: Optional[str]) -> list:
     """Filter items by month/quarter based on order_date field"""
@@ -119,6 +176,43 @@ class CreatePurchaseOrderRequest(BaseModel):
     unit_cost: float
     expected_delivery_date: str
     notes: Optional[str] = None
+
+class RestockingCandidate(BaseModel):
+    item_sku: str
+    item_name: str
+    category: str
+    warehouse: str
+    unit_cost: float
+    quantity_on_hand: int
+    reorder_point: int
+    current_demand: int
+    forecasted_demand: int
+    shortfall: int
+    below_reorder_point: bool
+    lead_time_days: int
+    trend: str
+
+class RestockingOrderLine(BaseModel):
+    item_sku: str
+    item_name: str
+    quantity: int
+    unit_cost: float
+    line_total: float
+
+class RestockingOrder(BaseModel):
+    id: str
+    order_number: str
+    created_date: str
+    budget: float
+    total_value: float
+    lead_time_days: int
+    expected_delivery_date: str
+    status: str
+    items: List[RestockingOrderLine]
+
+class CreateRestockingOrderRequest(BaseModel):
+    budget: float
+    items: List[RestockingOrderLine]
 
 # API endpoints
 @app.get("/")
@@ -303,6 +397,126 @@ def get_monthly_trends():
     result = list(months.values())
     result.sort(key=lambda x: x['month'])
     return result
+
+@app.get("/api/restocking/candidates", response_model=List[RestockingCandidate])
+def get_restocking_candidates():
+    """Get demand forecast items priced against current inventory.
+
+    The forecast carries no unit cost, so it is joined to inventory on SKU to
+    make budgeting possible. The join is strict - a forecast SKU with no
+    inventory match is skipped rather than guessed at, since near-miss SKUs
+    (FLT-405/DRV-405, MTR-304/STP-304) are genuinely different products.
+    """
+    inventory_by_sku = {item['sku']: item for item in inventory_items}
+
+    candidates = []
+    for forecast in demand_forecasts:
+        item = inventory_by_sku.get(forecast['item_sku'])
+        if not item:
+            continue
+
+        on_hand = item['quantity_on_hand']
+        # Shortfall is measured against forecast demand, not the reorder point:
+        # the question this page answers is "what will I run out of", not
+        # "what tripped a threshold".
+        shortfall = max(0, forecast['forecasted_demand'] - on_hand)
+
+        candidates.append({
+            'item_sku': item['sku'],
+            'item_name': item['name'],
+            'category': item['category'],
+            'warehouse': item['warehouse'],
+            'unit_cost': item['unit_cost'],
+            'quantity_on_hand': on_hand,
+            'reorder_point': item['reorder_point'],
+            'current_demand': forecast['current_demand'],
+            'forecasted_demand': forecast['forecasted_demand'],
+            'shortfall': shortfall,
+            'below_reorder_point': on_hand <= item['reorder_point'],
+            'lead_time_days': lead_time_for(item['category']),
+            'trend': forecast['trend']
+        })
+
+    return candidates
+
+@app.get("/api/restocking-orders", response_model=List[RestockingOrder])
+def get_restocking_orders():
+    """Get all submitted restocking orders, newest first.
+
+    Deliberately unfiltered by the global warehouse/category/status/month
+    filters - a submitted order is a new artifact spanning several warehouses
+    and categories, so those filters carry no meaning for it.
+    """
+    return list(reversed(restocking_orders))
+
+@app.post("/api/restocking-orders", response_model=RestockingOrder, status_code=201)
+def create_restocking_order(request: CreateRestockingOrderRequest):
+    """Submit a restocking order."""
+    if not request.items:
+        raise HTTPException(
+            status_code=400,
+            detail="A restocking order must contain at least one item"
+        )
+
+    if any(line.quantity <= 0 for line in request.items):
+        raise HTTPException(
+            status_code=400,
+            detail="Every line must have a quantity greater than zero"
+        )
+
+    inventory_by_sku = {item['sku']: item for item in inventory_items}
+    unknown = [line.item_sku for line in request.items if line.item_sku not in inventory_by_sku]
+    if unknown:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unknown SKUs: {', '.join(unknown)}"
+        )
+
+    # Prices come from inventory, never from the request. The recommendation is
+    # computed in the browser, so an unvalidated payload could otherwise store a
+    # fabricated unit_cost or a line_total that disagrees with quantity x cost.
+    priced_items = []
+    for line in request.items:
+        unit_cost = inventory_by_sku[line.item_sku]['unit_cost']
+        priced_items.append({
+            'item_sku': line.item_sku,
+            'item_name': inventory_by_sku[line.item_sku]['name'],
+            'quantity': line.quantity,
+            'unit_cost': unit_cost,
+            'line_total': round(line.quantity * unit_cost, 2)
+        })
+
+    total_value = round(sum(item['line_total'] for item in priced_items), 2)
+
+    # The budget is the whole point of the feature, so an order that exceeds it
+    # is rejected rather than quietly stored. Tolerance absorbs float rounding.
+    if total_value > request.budget + 0.01:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Order total {total_value} exceeds the budget of {request.budget}"
+        )
+
+    # The whole order lands when its slowest line lands, so the order-level
+    # lead time is the max across lines, not the average.
+    lead_time_days = max(
+        lead_time_for(inventory_by_sku[line.item_sku]['category'])
+        for line in request.items
+    )
+
+    created_at = datetime.now()
+    order = {
+        'id': str(len(restocking_orders) + 1),
+        'order_number': f"RO-{len(restocking_orders) + 1:04d}",
+        'created_date': created_at.strftime("%Y-%m-%dT%H:%M:%S"),
+        'budget': request.budget,
+        'total_value': total_value,
+        'lead_time_days': lead_time_days,
+        'expected_delivery_date': (created_at + timedelta(days=lead_time_days)).strftime("%Y-%m-%d"),
+        'status': 'Submitted',
+        'items': priced_items
+    }
+    restocking_orders.append(order)
+    return order
 
 if __name__ == "__main__":
     import uvicorn
