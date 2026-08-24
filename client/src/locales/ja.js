@@ -6,6 +6,7 @@ export default {
     orders: '注文',
     finance: '財務',
     demandForecast: '需要予測',
+    restocking: '在庫補充',
     companyName: '触媒コンポーネンツ',
     subtitle: '在庫管理システム'
   },
@@ -106,6 +107,7 @@ export default {
     title: '注文',
     description: '顧客注文の表示と管理',
     allOrders: 'すべての注文',
+    submittedOrders: '発注済み注文',
     totalOrders: '総注文数',
     totalRevenue: '総収益',
     avgOrderValue: '平均注文額',
@@ -125,7 +127,46 @@ export default {
       totalValue: '合計金額',
       status: 'ステータス',
       expectedDelivery: '予定配達日',
-      actualDelivery: '実際の配達日'
+      actualDelivery: '実際の配達日',
+      createdDate: '発注日',
+      leadTime: 'リードタイム',
+      budget: '予算'
+    }
+  },
+
+  // Restocking
+  restocking: {
+    title: '在庫補充',
+    description: '予算を設定し、予測で不足する品目を発注します',
+    availableBudget: '利用可能予算',
+    budgetHelp: '再注文点を下回る品目を優先し、次に不足量の大きい順に選定します。',
+    recommendedOrder: '推奨発注',
+    budgetAllocated: '割当予算',
+    budgetRemaining: '残額',
+    itemsRecommended: '品目数',
+    unitsRecommended: '数量',
+    placeOrder: '発注する',
+    placingOrder: '発注処理中...',
+    orderPlaced: '補充注文 {orderNumber} を送信しました',
+    orderFailed: '発注に失敗しました',
+    noRecommendations: 'この予算に収まる品目がありません。予算を増やしてください。',
+    fullyStocked: 'すべての予測品目の在庫は十分です。補充は不要です。',
+    notCovered: 'この予算では対応できない品目',
+    belowReorderPoint: '再注文点を下回る',
+    days: '{count}日',
+    table: {
+      sku: 'SKU',
+      itemName: '品目名',
+      category: 'カテゴリ',
+      warehouse: '倉庫',
+      onHand: '手持在庫数',
+      reorderPoint: '再注文点',
+      forecastedDemand: '予測需要',
+      shortfall: '不足数',
+      orderQty: '発注数',
+      unitCost: '単価',
+      lineTotal: '小計',
+      leadTime: 'リードタイム'
     }
   },
 
@@ -204,6 +245,7 @@ export default {
     shipped: '出荷済み',
     processing: '処理中',
     backordered: 'バックオーダー',
+    submitted: '発注済み',
     inStock: '在庫あり',
     lowStock: '在庫僅少',
     adequate: '適量'

@@ -14,6 +14,21 @@ sys.path.insert(0, str(server_path))
 from main import app
 
 
+@pytest.fixture(autouse=True)
+def clear_restocking_orders():
+    """Reset the in-memory restocking store around every test.
+
+    The store is a module-level list in main.py and TestClient does not reload
+    the module, so submitted orders would otherwise leak between tests and make
+    ordering/count assertions depend on execution order. Must be .clear() rather
+    than a rebind - main.py holds a reference to this exact list object.
+    """
+    from main import restocking_orders
+    restocking_orders.clear()
+    yield
+    restocking_orders.clear()
+
+
 @pytest.fixture
 def client():
     """Create a test client for the FastAPI application."""
